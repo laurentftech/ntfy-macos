@@ -9,7 +9,48 @@ on:
       - 'v*'
 
 jobs:
+  # Refuse to release unless the tagged commit is on main and the
+  # "Build & Test" workflow is green on that exact commit.
+  verify-main-green:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tagged commit must be on main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag ${GITHUB_REF_NAME} ($GITHUB_SHA) is not on main"
+            exit 1
+          fi
+
+      - name: Build & Test must be green on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Wait up to 30 minutes for the main push run of this commit.
+          for i in $(seq 1 60); do
+            read -r status conclusion < <(gh run list -R "$GITHUB_REPOSITORY" \
+              --workflow build.yml --branch main --event push --commit "$GITHUB_SHA" \
+              --limit 1 --json status,conclusion -q '.[0] | "\(.status // "none") \(.conclusion // "none")"')
+            echo "Build & Test on $GITHUB_SHA: status=$status conclusion=$conclusion"
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then exit 0; fi
+              echo "::error::Build & Test concluded '$conclusion' on $GITHUB_SHA"
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::Timed out waiting for Build & Test on $GITHUB_SHA"
+          exit 1
+
   release:
+    needs: verify-main-green
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
