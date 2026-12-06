@@ -16,6 +16,7 @@ class StatusBarController: NSObject {
     private var serverStatuses: [String: ServerConnectionStatus] = [:]
     private var connectingAnimationTimer: Timer?
     private var connectingAnimationVisible: Bool = true
+    private var currentMenuBarSymbol: String?
     private var currentConfigError: String?
 
     enum ConnectionState {
@@ -56,8 +57,11 @@ class StatusBarController: NSObject {
             if let image = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "ntfy") {
                 image.isTemplate = true // Makes it adapt to light/dark mode
                 button.image = image
+                currentMenuBarSymbol = "bell.fill"
             }
-            button.toolTip = "ntfy-macos"
+            // No toolTip on the status button: AppKit can orphan the tooltip window
+            // mid-screen (issue #13). Expose the name to VoiceOver instead.
+            button.setAccessibilityTitle("ntfy-macos")
         }
 
         setupMenu()
@@ -466,9 +470,12 @@ class StatusBarController: NSObject {
 
     private func updateMenuBarIcon(hasDisconnected: Bool) {
         let symbolName = hasDisconnected ? "bell" : "bell.fill"
+        // Avoid reassigning the image on every animation tick (every 0.6s while connecting).
+        guard symbolName != currentMenuBarSymbol else { return }
         if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "ntfy") {
             image.isTemplate = true
             statusItem?.button?.image = image
+            currentMenuBarSymbol = symbolName
         }
     }
 
