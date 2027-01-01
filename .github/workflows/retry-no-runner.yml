@@ -11,7 +11,7 @@ name: Retry when no macOS runner
 
 on:
   workflow_run:
-    workflows: ["Build & Test", "Release"]
+    workflows: ["Build & Test", "Release", "Reproducible build", "Sanitizers"]
     types: [completed]
 
 permissions:
