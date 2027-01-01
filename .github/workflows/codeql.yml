@@ -1,0 +1,56 @@
+name: CodeQL
+
+# Static analysis of the Swift code and the workflows, with the settings GitHub's
+# default setup used (default queries, autobuild for Swift). It is a file of our
+# own because GitHub refuses to re-run the default setup's runs, which
+# retry-no-runner.yml needs to do when no macOS runner is available.
+#
+# The default setup must stay off (Settings > Advanced Security): while it is on,
+# GitHub rejects the results uploaded from here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # New queries can find problems in code that hasn't changed
+  schedule:
+    - cron: '43 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write # upload the results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+            runner: ubuntu-latest
+          - language: swift
+            build-mode: autobuild
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      # Also builds the Swift code first, as its build mode is autobuild
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

@@ -6,15 +6,12 @@ name: Retry when no macOS runner
 # This re-runs such a run, at most twice (attempts 2 and 3). Runs that failed
 # for any other reason are left alone.
 #
-# CodeQL isn't covered: GitHub refuses to re-run the runs of its default setup.
-# On a pull request, a new commit starts another one.
-#
 # workflow_run only uses this file from the default branch, so it takes effect
 # once merged to main. It never checks out code, so it is safe for fork PRs.
 
 on:
   workflow_run:
-    workflows: ["Build & Test", "Release", "Reproducible build", "Sanitizers"]
+    workflows: ["Build & Test", "CodeQL", "Release", "Reproducible build", "Sanitizers"]
     types: [completed]
 
 permissions:
