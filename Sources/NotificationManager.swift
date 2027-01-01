@@ -20,14 +20,19 @@ final class NotificationManager: NSObject, @unchecked Sendable {
     private let openURL: @Sendable (URL) -> Void
     private let urlSession: URLSession
     private let copyText: @Sendable (String) -> Void
-    /// Keeps the posts, updates and removals of messages in the order they were received
+    private let downloadPreview: PreviewDownloader
+    /// Keeps the posts, updates and removals of a sequence in the order they were received
     private let sequenceQueue = CompletionQueue()
+
+    /// Downloads an attached image and calls back once, with a temporary file or nil
+    typealias PreviewDownloader = @Sendable (AttachmentPreview, _ completion: @escaping @Sendable (URL?) -> Void) -> Void
 
     /// - Parameters:
     ///   - center: notification center to use; nil means the system one, created on first use
     ///   - openURL: opens a URL that passed the server's URL policy
     ///   - urlSession: session for ntfy `http` actions
     ///   - copyText: puts the text of an ntfy `copy` action on the clipboard
+    ///   - downloadPreview: downloads the image attached to a message
     init(
         center: NotificationCenterClient? = nil,
         openURL: @escaping @Sendable (URL) -> Void = { url in
@@ -37,12 +42,14 @@ final class NotificationManager: NSObject, @unchecked Sendable {
         copyText: @escaping @Sendable (String) -> Void = { text in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
-        }
+        },
+        downloadPreview: @escaping PreviewDownloader = { AttachmentDownload.start($0, completion: $1) }
     ) {
         self.centerOverride = center
         self.openURL = openURL
         self.urlSession = urlSession
         self.copyText = copyText
+        self.downloadPreview = downloadPreview
         super.init()
         // Don't call clearCategories() here - it accesses UNUserNotificationCenter
         // which requires the run loop to be active
@@ -149,37 +156,21 @@ final class NotificationManager: NSObject, @unchecked Sendable {
             content.attachments = [attachment]
         }
 
-        switch payload.category {
-        case .none:
-            break
-        case .config(let categoryId, let actions):
-            registerCategory(
-                categoryId: categoryId,
-                actions: actions.prefix(NotificationPayload.maxActions).map {
-                    (NotificationPayload.configActionIdentifier(forTitle: $0.title), $0.title)
-                })
-            Log.info("Using \(actions.count) actions from config for topic \(message.topic)")
-        case .message(let categoryId, let actions):
-            registerCategory(
-                categoryId: categoryId,
-                actions: actions.prefix(NotificationPayload.maxActions).enumerated().map {
-                    (NotificationPayload.messageActionIdentifier(at: $0.offset), $0.element.label)
-                })
-            Log.info("Using \(actions.count) actions from message for topic \(message.topic)")
-        }
-        if let categoryId = payload.category.identifier {
+        if let categoryId = payload.categoryIdentifier {
+            registerCategory(categoryId: categoryId, actions: payload.buttons)
             content.categoryIdentifier = categoryId
+            Log.info("Using \(payload.buttons.count) actions for topic \(message.topic)")
         }
         content.userInfo = payload.userInfo
 
-        post(content, for: message, serverURL: serverURL)
+        post(content, for: message, serverURL: serverURL, preview: AttachmentPreview(message: message, serverURL: serverURL))
     }
 
     /// Withdraws the notification of a sequence that was cleared or deleted
     func removeNotification(for message: NtfyMessage, serverURL: String?) {
         let center = center
         let identifier = NotificationPayload.requestIdentifier(for: message, serverURL: serverURL)
-        sequenceQueue.run { done in
+        sequenceQueue.run(key: identifier) { done in
             center.removeDelivered(identifier: identifier)
             done()
         }
@@ -187,28 +178,78 @@ final class NotificationManager: NSObject, @unchecked Sendable {
 
     /// Posts a message's notification, replacing the one its sequence already shows. An update
     /// is silent while the previous notification is still there, unless its priority is higher.
-    private func post(_ content: UNMutableNotificationContent, for message: NtfyMessage, serverURL: String?) {
+    /// - Parameter preview: image to show instead of the topic icon; the notification waits for it
+    private func post(
+        _ content: UNMutableNotificationContent, for message: NtfyMessage, serverURL: String?, preview: AttachmentPreview? = nil
+    ) {
         let center = center
         let identifier = NotificationPayload.requestIdentifier(for: message, serverURL: serverURL)
         let priority = message.priority ?? NotificationPayload.defaultPriority
         content.userInfo[NotificationPayload.priorityKey] = priority
 
+        let downloadPreview = downloadPreview
+
         // The first message of a sequence is queued too, so that a removal can't overtake it
-        sequenceQueue.run { done in
-            center.deliveredContent(identifier: identifier) { previous in
-                if let previous {
-                    let previousPriority =
-                        previous.userInfo[NotificationPayload.priorityKey] as? Int ?? NotificationPayload.defaultPriority
-                    if priority <= previousPriority {
-                        content.sound = nil
+        sequenceQueue.run(key: identifier) { done in
+            let deliver: @Sendable (_ previewFile: URL?) -> Void = { previewFile in
+                center.deliveredContent(identifier: identifier) { previous in
+                    if let previous {
+                        let previousPriority =
+                            previous.userInfo[NotificationPayload.priorityKey] as? Int ?? NotificationPayload.defaultPriority
+                        if priority <= previousPriority {
+                            content.sound = nil
+                        }
                     }
+                    Self.add(content, previewFile: previewFile, identifier: identifier, to: center, completion: done)
                 }
-                center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
-                    if let error {
-                        Log.error("Failed to show notification: \(error)")
-                    }
-                    done()
+            }
+            if let preview {
+                downloadPreview(preview, deliver)
+            } else {
+                deliver(nil)
+            }
+        }
+    }
+
+    /// Adds the notification with the downloaded image in place of the topic icon, or as it is
+    /// if there is none or macOS refuses it: a broken image must not lose the message.
+    private static func add(
+        _ content: UNMutableNotificationContent, previewFile: URL?, identifier: String, to center: NotificationCenterClient,
+        completion: @escaping @Sendable () -> Void
+    ) {
+        let addWithoutPreview: @Sendable () -> Void = {
+            center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
+                if let error {
+                    Log.error("Failed to show notification: \(error)")
                 }
+                completion()
+            }
+        }
+        guard let previewFile else {
+            addWithoutPreview()
+            return
+        }
+        guard let attachment = try? UNNotificationAttachment(identifier: "preview", url: previewFile, options: nil),
+            let withPreview = content.mutableCopy() as? UNMutableNotificationContent
+        else {
+            Log.error("macOS can't show the attached image")
+            try? FileManager.default.removeItem(at: previewFile)
+            addWithoutPreview()
+            return
+        }
+        withPreview.attachments = [attachment]
+        center.add(UNNotificationRequest(identifier: identifier, content: withPreview, trigger: nil)) { error in
+            // The notification center has moved the file into its store by now, unless it failed
+            try? FileManager.default.removeItem(at: previewFile)
+            if let error {
+                Log.error("Failed to show the attached image: \(error)")
+                addWithoutPreview()
+            } else {
+                // The icon drawn for this notification wasn't used
+                for icon in content.attachments where icon.identifier == symbolAttachmentIdentifier {
+                    try? FileManager.default.removeItem(at: icon.url)
+                }
+                completion()
             }
         }
     }
@@ -301,6 +342,9 @@ final class NotificationManager: NSObject, @unchecked Sendable {
             .withSymbolConfiguration(config)
     }
 
+    /// Identifies an icon drawn into a temporary file, unlike the user's own `icon_path` file
+    private static let symbolAttachmentIdentifier = "symbol-icon"
+
     /// Converts an NSImage to a notification attachment. Internal for testing.
     func createAttachment(from image: NSImage) -> UNNotificationAttachment? {
         guard let tiffData = image.tiffRepresentation,
@@ -319,7 +363,7 @@ final class NotificationManager: NSObject, @unchecked Sendable {
             // The notification center moves this file into its own store when the
             // notification is added, not here: deleting it now breaks delivery
             // ("Failed to move attachment file into data store")
-            return try UNNotificationAttachment(identifier: UUID().uuidString, url: fileURL, options: nil)
+            return try UNNotificationAttachment(identifier: Self.symbolAttachmentIdentifier, url: fileURL, options: nil)
         } catch {
             Log.error("Failed to write SF Symbol attachment: \(error)")
             try? FileManager.default.removeItem(at: fileURL)
@@ -327,8 +371,8 @@ final class NotificationManager: NSObject, @unchecked Sendable {
         }
     }
 
-    /// Registers (or replaces) a notification category with the given (identifier, title) actions
-    private func registerCategory(categoryId: String, actions: [(identifier: String, title: String)]) {
+    /// Registers (or replaces) a notification category with the given buttons
+    private func registerCategory(categoryId: String, actions: [NotificationPayload.Button]) {
         let unActions = actions.map { action in
             UNNotificationAction(identifier: action.identifier, title: action.title, options: [.foreground])
         }

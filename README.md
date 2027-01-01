@@ -25,6 +25,7 @@ Receive push notifications on your Mac from any source — servers, IoT devices,
 - **Emoji Tags**: Automatic conversion of ntfy tags to emojis in notification titles
 - **Interactive Actions**: Add custom buttons to notifications that execute scripts or open URLs
 - **Automatic Script Execution**: Run shell scripts automatically when messages arrive
+- **Attachments**: Images show in the notification, and a button opens any attached file
 - **Updates in Place**: Messages with the same sequence ID replace their notification, and can clear or delete it
 - **Silent Notifications**: Receive messages without displaying notification banners
 - **Secure Authentication**: Store tokens securely in macOS Keychain
@@ -458,6 +459,20 @@ curl -X DELETE ntfy.sh/mytopic/backup-42         # removes it
 - An update makes no sound while the previous notification is still shown, unless its priority is higher.
 - Clearing (`PUT /mytopic/backup-42/clear`) and deleting both remove the notification from Notification Center.
 - `auto_run_script` runs for every update, but not when a notification is cleared or deleted.
+
+## Attachments
+
+A message with an [attachment](https://docs.ntfy.sh/publish/#attachments) gets an **Open Attachment** button, which opens the file in your browser.
+
+```bash
+curl -T camera.jpg -H "Filename: camera.jpg" ntfy.sh/mytopic
+```
+
+JPEG, PNG and GIF images up to 10 MB also show in the notification, in place of the topic icon, if they were uploaded to the ntfy server as above. The notification waits up to 5 seconds for the image, then shows without it.
+
+- Images hosted elsewhere (`Attach:` with a URL) aren't downloaded, since the request would reveal your IP address to a server the sender chose. Use the button to open them.
+- The `url` in your config must match the server's `base-url`, or its images are treated as hosted elsewhere.
+- The button follows `allowed_schemes` and `allowed_domains`, and only shows if fewer than four other buttons do.
 
 ## SF Symbols
 

@@ -16,6 +16,8 @@ final class FakeNotificationCenter: NotificationCenterClient, @unchecked Sendabl
     var status: UNAuthorizationStatus = .authorized
     var grant = true
     var addError: Error?
+    /// Refuses notifications with a preview, as the system does when it can't read the image.
+    var refusesPreviews = false
     private var _delivered: [String: UNNotificationContent] = [:]
     private var heldQueries: [@Sendable () -> Void]?
 
@@ -68,6 +70,10 @@ final class FakeNotificationCenter: NotificationCenterClient, @unchecked Sendabl
     }
 
     func add(_ request: UNNotificationRequest, completion: @escaping @Sendable (Error?) -> Void) {
+        if refusesPreviews, request.content.attachments.contains(where: { $0.identifier == "preview" }) {
+            completion(NSError(domain: "test", code: 2))
+            return
+        }
         lock.lock()
         _requests.append(request)
         if addError == nil { _delivered[request.identifier] = request.content }
@@ -280,6 +286,132 @@ final class NotificationManagerFlowTests: XCTestCase {
         let content = try XCTUnwrap(center.requests.first?.content)
         manager.handleResponse(actionIdentifier: "ntfy-action-0", userInfo: content.userInfo)
         XCTAssertEqual(copied.entries, ["123456"])
+    }
+
+    // MARK: - Attachment previews
+
+    /// Keeps the previews asked for, until the test answers them.
+    private final class PendingPreviews: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: [(AttachmentPreview, @Sendable (URL?) -> Void)] = []
+        var urls: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return pending.map(\.0.url.absoluteString)
+        }
+        func add(_ preview: AttachmentPreview, _ completion: @escaping @Sendable (URL?) -> Void) {
+            lock.lock()
+            pending.append((preview, completion))
+            lock.unlock()
+        }
+        func answerNext(_ file: URL?) {
+            lock.lock()
+            let next = pending.removeFirst()
+            lock.unlock()
+            next.1(file)
+        }
+    }
+
+    private func imageMessage(_ id: String, url: String? = nil) -> NtfyMessage {
+        NtfyMessage(
+            id: id, time: 1, event: "message", topic: "news", message: "body \(id)", title: "Title", priority: nil, tags: nil,
+            click: nil, actions: nil,
+            attachment: .init(
+                name: "a.png", url: url ?? "https://open.invalid/file/\(id).png", type: "image/png", size: 10, expires: nil),
+            contentType: nil)
+    }
+
+    private func makeImageFile() throws -> URL {
+        let image = NSImage(size: NSSize(width: 4, height: 4))
+        image.lockFocus()
+        NSColor.red.setFill()
+        NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+        image.unlockFocus()
+        let png = try XCTUnwrap(NSBitmapImageRep(data: image.tiffRepresentation!)?.representation(using: .png, properties: [:]))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString).png")
+        try png.write(to: file)
+        return file
+    }
+
+    func testNotificationWaitsForItsPreviewButOthersDoNot() throws {
+        let previews = PendingPreviews()
+        manager = NotificationManager(center: center, downloadPreview: { previews.add($0, $1) })
+        show(imageMessage("m1"))
+        show(sequenceMessage("m2"))
+        XCTAssertEqual(previews.urls, ["https://open.invalid/file/m1.png"])
+        XCTAssertEqual(center.requests.map(\.content.body), ["body m2"])
+
+        let file = try makeImageFile()
+        previews.answerNext(file)
+        XCTAssertEqual(center.requests.map(\.content.body), ["body m2", "body m1"])
+        XCTAssertEqual(center.requests.last?.content.attachments.map(\.identifier), ["preview"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testNotificationKeepsTheTopicIconWithoutAPreview() throws {
+        let previews = PendingPreviews()
+        manager = NotificationManager(center: center, downloadPreview: { previews.add($0, $1) })
+        center.refusesPreviews = true
+        // No download, a file with no image type, and an image macOS refuses
+        let notAnImage = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString).nope")
+        try Data("text".utf8).write(to: notAnImage)
+        let files = [nil, notAnImage, try makeImageFile()]
+        for file in files {
+            manager.showNotification(
+                for: imageMessage("m1"), topicConfig: TopicConfig(name: "news", iconSymbol: "bell.fill"),
+                serverURL: "https://open.invalid")
+            previews.answerNext(file)
+        }
+        XCTAssertEqual(center.requests.count, files.count, "no notification is lost")
+        for request in center.requests {
+            XCTAssertEqual(request.content.attachments.count, 1)
+            XCTAssertNotEqual(request.content.attachments.first?.identifier, "preview")
+        }
+        for file in files.compactMap({ $0 }) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "\(file.lastPathComponent) is cleaned up")
+        }
+    }
+
+    func testIconReplacedByAPreviewIsCleanedUpUnlessItIsTheUsersFile() throws {
+        func temporaryImages() throws -> Set<String> {
+            Set(
+                try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path).filter {
+                    $0.hasSuffix(".png")
+                })
+        }
+        let previews = PendingPreviews()
+        manager = NotificationManager(center: center, downloadPreview: { previews.add($0, $1) })
+        let userIcon = try makeImageFile()
+        defer { try? FileManager.default.removeItem(at: userIcon) }
+        let before = try temporaryImages()
+
+        for topic in [TopicConfig(name: "news", iconSymbol: "bell.fill"), TopicConfig(name: "news", iconPath: userIcon.path)] {
+            manager.showNotification(for: imageMessage("m1"), topicConfig: topic, serverURL: "https://open.invalid")
+            previews.answerNext(try makeImageFile())
+            XCTAssertEqual(center.requests.last?.content.attachments.map(\.identifier), ["preview"])
+        }
+        XCTAssertEqual(try temporaryImages(), before)
+    }
+
+    func testDeleteWaitsForThePreviewOfItsMessage() {
+        let previews = PendingPreviews()
+        manager = NotificationManager(center: center, downloadPreview: { previews.add($0, $1) })
+        show(imageMessage("m1"))
+        manager.removeNotification(
+            for: sequenceMessage("m2", sequence: "m1", event: "message_delete"), serverURL: "https://open.invalid")
+        previews.answerNext(nil)
+        XCTAssertEqual(center.requests.count, 1)
+        XCTAssertTrue(center.delivered.isEmpty)
+    }
+
+    func testImageOnAnotherHostIsNotDownloadedButCanBeOpened() {
+        let previews = PendingPreviews()
+        manager = NotificationManager(center: center, downloadPreview: { previews.add($0, $1) })
+        show(imageMessage("m1", url: "https://elsewhere.invalid/file/m1.png"))
+        XCTAssertTrue(previews.urls.isEmpty)
+        XCTAssertEqual(center.requests.first?.content.categoryIdentifier, "no-actions-attachment")
+        XCTAssertEqual(
+            center.categories.first { $0.identifier == "no-actions-attachment" }?.actions.map(\.title), ["Open Attachment"])
     }
 
     func testSilentTopicPostsNothing() {
