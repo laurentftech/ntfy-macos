@@ -84,6 +84,9 @@ These are accepted, and users should know them:
   `http` action sent in a message makes a request to the URL, with the method,
   headers and body it names, when the user clicks its button. It can reach the
   local network. No token of the user is added to it.
+- **A `copy` action replaces the clipboard with text the sender chose**, when the
+  user clicks its button. The button doesn't show that text, so check what you
+  paste, above all into a terminal.
 - **Any process of the user can post to the local server.** It has no
   authentication; it can only show notifications.
 - **A server can make the app use a lot of memory** by sending an endless line: the

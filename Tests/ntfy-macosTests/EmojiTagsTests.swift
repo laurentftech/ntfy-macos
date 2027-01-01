@@ -40,6 +40,21 @@ final class EmojiTagsTests: XCTestCase {
         XCTAssertEqual(EmojiTags.emojiPrefix(for: ["ROCKET"]), "🚀 ")
     }
 
+    func testEveryNtfyTagIsKnown() {
+        // 1855 names from ntfy, and 18 kept from earlier versions
+        XCTAssertEqual(EmojiTags.tagToEmoji.count, 1873)
+        for (tag, emoji) in ["boom": "💥", "bomb": "💣", "zzz": "💤", "skull": "💀", "fr": "🇫🇷", "salad": "🥗"] {
+            XCTAssertEqual(EmojiTags.emojiPrefix(for: [tag]), emoji + " ", tag)
+        }
+    }
+
+    /// The plain name is the face, the name ending in 2 the whole animal.
+    func testAnimalNamesMatchNtfy() {
+        for (tag, emoji) in ["dog": "🐶", "dog2": "🐕", "cat": "🐱", "cat2": "🐈", "umbrella": "☔", "snowman": "⛄"] {
+            XCTAssertEqual(EmojiTags.emojiPrefix(for: [tag]), emoji + " ", tag)
+        }
+    }
+
     func testCommonEmojis() {
         // Test a variety of commonly used emojis
         XCTAssertEqual(EmojiTags.emojiPrefix(for: ["white_check_mark"]), "✅ ")

@@ -57,6 +57,8 @@ struct NtfyMessage: Codable {
         let headers: [String: String]?
         let body: String?
         let clear: Bool?
+        /// Text that a `copy` action puts on the clipboard
+        var value: String? = nil
     }
 
     struct NtfyAttachment: Codable {
