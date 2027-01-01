@@ -71,6 +71,7 @@ flowchart LR
 | `ConfigWatcher.swift` | Watches the config file with a `DispatchSource` and re-arms itself when editors replace the file (delete and rename). |
 | `NotificationPayload.swift` | Pure logic that turns a message and its topic config into what the notification shows and carries: text, click target, actions. Also `URLOpenPolicy`, which decides whether a URL may be opened. |
 | `NotificationManager.swift` | Posts notifications through `NotificationCenterClient`: priority styles and sounds, icons, action categories. It also handles clicks and action buttons (open a URL, run a script, Shortcut or AppleScript, send an HTTP action). |
+| `CompletionQueue.swift` | Runs asynchronous operations one at a time, in order. |
 | `NotificationActionResolver.swift` | Not used by the app, only by its own tests. `NotificationResponseAction`, in `NotificationPayload.swift`, resolves clicks. |
 | `SystemNotificationCenter.swift` | The real `UNUserNotificationCenter` behind `NotificationCenterClient`. It works only inside the app bundle, so it is excluded from coverage. |
 | `ScriptRunner.swift` | Runs shell scripts, Shortcuts (`/usr/bin/shortcuts`) and AppleScript (`/usr/bin/osascript`) in the background. |
@@ -88,11 +89,12 @@ flowchart LR
 ## Message flow
 
 1. `NtfyClient` receives a line of JSON from the stream and decodes it into an
-   `NtfyMessage`. It keeps only `message` events (keepalives and open events
-   only reset the watchdog), skips IDs it has already seen, then calls its
+   `NtfyMessage`. It keeps only `message`, `message_clear` and `message_delete`
+   events (keepalives and open events only reset the watchdog), skips IDs it has already seen, then calls its
    delegate.
-2. `NtfyMacOS.ntfyClient(_:didReceiveMessage:)` looks up the topic's
-   `TopicConfig`, then:
+2. `NtfyMacOS.ntfyClient(_:didReceiveMessage:)` has `NotificationManager` remove
+   the notification on a clear or delete event, and stops there. Otherwise it
+   looks up the topic's `TopicConfig`, then:
    - if the topic has an `auto_run_script`, runs it with the message as its
      argument and the `NTFY_*` environment variables;
    - asks `NotificationManager` to show the notification, unless the topic is
@@ -102,7 +104,9 @@ flowchart LR
      routine sound, 4–5 the high-priority sound;
    - attaches the topic icon (a file or an SF Symbol);
    - registers a category for the action buttons;
-   - posts the notification.
+   - posts the notification under an identifier made of the server, topic and
+     sequence ID, so an update replaces the previous one. Posts and removals go
+     through a `CompletionQueue`, which keeps them in order.
 4. When the user clicks the notification or a button, `NotificationManager.handleResponse`
    turns the response into a `NotificationResponseAction`:
    - a URL is opened only if `URLOpenPolicy` allows it, under the server's

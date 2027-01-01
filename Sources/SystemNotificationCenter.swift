@@ -19,6 +19,16 @@ final class SystemNotificationCenter: NotificationCenterClient, @unchecked Senda
         center.add(request, withCompletionHandler: completion)
     }
 
+    func deliveredContent(identifier: String, completion: @escaping @Sendable (UNNotificationContent?) -> Void) {
+        center.getDeliveredNotifications { notifications in
+            completion(notifications.first { $0.request.identifier == identifier }?.request.content)
+        }
+    }
+
+    func removeDelivered(identifier: String) {
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+    }
+
     func notificationCategories(completion: @escaping @Sendable (Set<UNNotificationCategory>) -> Void) {
         center.getNotificationCategories(completionHandler: completion)
     }
