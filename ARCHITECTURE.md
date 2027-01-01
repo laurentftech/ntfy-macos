@@ -255,7 +255,7 @@ processes:
 | `reproducible.yml` | On `main`, builds the release archive twice and checks that both are identical. |
 | `dependency-review.yml` | Refuses pull requests that add a vulnerable dependency or a license that isn't allowed. |
 | `dco.yml` | Checks that every commit of a pull request is signed off. |
-| `retry-no-runner.yml` | Re-runs Build & Test or Release when no macOS runner picked up the job (at most twice). |
+| `retry-no-runner.yml` | Re-runs a workflow that needs macOS (Build & Test, Release, Reproducible build, Sanitizers) when no macOS runner picked up the job (at most twice). |
 | `scorecard.yml` | Runs the OpenSSF Scorecard analysis every week and on pushes to `main`. |
 
 The Homebrew formula installs the prebuilt app from the release, so users need
