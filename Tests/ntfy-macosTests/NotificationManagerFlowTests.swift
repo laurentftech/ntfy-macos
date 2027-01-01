@@ -245,6 +245,43 @@ final class NotificationManagerFlowTests: XCTestCase {
         XCTAssertEqual(center.requests.map(\.content.attachments.count), [1, 1, 0])
     }
 
+    func testNotificationsAreGroupedByServerAndTopic() {
+        for topic in ["alerts", "news", "news"] {
+            manager.showNotification(for: message(topic: topic), topicConfig: ConfigManager.shared.topicConfig(for: topic))
+        }
+        manager.showNotification(for: message(topic: "local"), topicConfig: nil)
+        XCTAssertEqual(
+            center.requests.map(\.content.threadIdentifier),
+            ["https://notif-flow.invalid/alerts", "https://open.invalid/news", "https://open.invalid/news", "local/local"])
+    }
+
+    func testSameTopicOnTwoServersIsGroupedSeparately() {
+        for server in ["https://open.invalid", "https://other.invalid"] {
+            manager.showNotification(
+                for: message(topic: "news"), topicConfig: ConfigManager.shared.topicConfig(for: "news"), serverURL: server)
+            manager.showNotification(for: message(topic: "unknown"), topicConfig: nil, serverURL: server)
+        }
+        XCTAssertEqual(
+            center.requests.map(\.content.threadIdentifier),
+            [
+                "https://open.invalid/news", "https://open.invalid/unknown",
+                "https://other.invalid/news", "https://other.invalid/unknown",
+            ])
+    }
+
+    func testCopyActionPutsItsTextOnTheClipboard() throws {
+        let copied = CallLog()
+        let manager = NotificationManager(center: center, copyText: { copied.append($0) })
+        let json = #"{"action":"copy","label":"Copy code","value":"123456","clear":false}"#
+        let action = try JSONDecoder().decode(NtfyMessage.NtfyAction.self, from: Data(json.utf8))
+        manager.showNotification(
+            for: message(topic: "news", actions: [action]), topicConfig: ConfigManager.shared.topicConfig(for: "news"))
+
+        let content = try XCTUnwrap(center.requests.first?.content)
+        manager.handleResponse(actionIdentifier: "ntfy-action-0", userInfo: content.userInfo)
+        XCTAssertEqual(copied.entries, ["123456"])
+    }
+
     func testSilentTopicPostsNothing() {
         manager.showNotification(for: message(), topicConfig: TopicConfig(name: "alerts", silent: true))
         XCTAssertTrue(center.requests.isEmpty)

@@ -19,6 +19,7 @@ final class NotificationManager: NSObject, @unchecked Sendable {
     private var _scriptRunner: (any ScriptRunnerProtocol)?
     private let openURL: @Sendable (URL) -> Void
     private let urlSession: URLSession
+    private let copyText: @Sendable (String) -> Void
     /// Keeps the posts, updates and removals of messages in the order they were received
     private let sequenceQueue = CompletionQueue()
 
@@ -26,16 +27,22 @@ final class NotificationManager: NSObject, @unchecked Sendable {
     ///   - center: notification center to use; nil means the system one, created on first use
     ///   - openURL: opens a URL that passed the server's URL policy
     ///   - urlSession: session for ntfy `http` actions
+    ///   - copyText: puts the text of an ntfy `copy` action on the clipboard
     init(
         center: NotificationCenterClient? = nil,
         openURL: @escaping @Sendable (URL) -> Void = { url in
             DispatchQueue.main.async { NSWorkspace.shared.open(url) }
         },
-        urlSession: URLSession = .shared
+        urlSession: URLSession = .shared,
+        copyText: @escaping @Sendable (String) -> Void = { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
     ) {
         self.centerOverride = center
         self.openURL = openURL
         self.urlSession = urlSession
+        self.copyText = copyText
         super.init()
         // Don't call clearCategories() here - it accesses UNUserNotificationCenter
         // which requires the run loop to be active
@@ -134,6 +141,8 @@ final class NotificationManager: NSObject, @unchecked Sendable {
         let content = UNMutableNotificationContent()
         content.title = payload.title
         content.body = payload.body
+        content.threadIdentifier = NotificationPayload.threadIdentifier(
+            topic: message.topic, serverURL: serverURL ?? serverConfig?.url)
         applyStyle(for: message.priority, to: content)
 
         if let attachment = createIconAttachment(from: topicConfig) {
@@ -220,6 +229,7 @@ final class NotificationManager: NSObject, @unchecked Sendable {
         let content = UNMutableNotificationContent()
         content.title = payload.title
         content.body = payload.body
+        content.threadIdentifier = NotificationPayload.threadIdentifier(topic: message.topic, serverURL: serverURL)
         applyStyle(for: message.priority, to: content)
         post(content, for: message, serverURL: serverURL)
     }
@@ -446,6 +456,10 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
             openUrlSecurely(url, forTopic: topic)
         case .http(let request):
             executeHttpAction(request)
+        case .copy(let text):
+            // The text may be a secret such as a one-time code, so it isn't logged
+            Log.info("Copying the text of a message action to the clipboard")
+            copyText(text)
         case .script(let path, let argument):
             Log.info("Executing action script: \(path)")
             scriptRunner?.runScript(at: path, withArgument: argument, extraEnv: nil)

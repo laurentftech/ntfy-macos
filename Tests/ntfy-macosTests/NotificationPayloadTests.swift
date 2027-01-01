@@ -28,9 +28,10 @@ final class NotificationPayloadTests: XCTestCase {
 
     private func action(
         _ type: String, label: String = "Go", url: String? = nil,
-        method: String? = nil, headers: [String: String]? = nil, body: String? = nil
+        method: String? = nil, headers: [String: String]? = nil, body: String? = nil, value: String? = nil
     ) -> NtfyMessage.NtfyAction {
-        NtfyMessage.NtfyAction(action: type, label: label, url: url, method: method, headers: headers, body: body, clear: nil)
+        NtfyMessage.NtfyAction(
+            action: type, label: label, url: url, method: method, headers: headers, body: body, clear: nil, value: value)
     }
 
     private let server = ServerConfig(url: "https://ntfy.example.com", topics: [TopicConfig(name: "alerts")])
@@ -146,6 +147,35 @@ final class NotificationPayloadTests: XCTestCase {
         XCTAssertEqual(details["method"] as? String, "POST")
         XCTAssertEqual(details["body"] as? String, "ok")
         XCTAssertEqual(details["headers"] as? [String: String], ["X-Key": "1"])
+    }
+
+    func testActionsThatDoNothingOnMacOSGetNoButton() {
+        let unsupported = ["broadcast", "script", "shortcut", "applescript"].map { action($0, label: $0, url: "https://x.com") }
+        let mixed = NotificationPayload.make(
+            message: message(actions: unsupported + [action("view", label: "Open", url: "https://y.com")]),
+            topicConfig: TopicConfig(name: "alerts"), serverConfig: server)
+        guard case .message(_, let actions) = mixed.category else { return XCTFail("expected message actions") }
+        XCTAssertEqual(actions.map(\.label), ["Open"])
+        // The button's identifier must lead to its own URL once the others are dropped
+        let response = NotificationResponseAction.forAction(identifier: "ntfy-action-0", userInfo: mixed.userInfo, topicConfig: nil)
+        guard case .openURL(let url) = response else { return XCTFail("expected openURL, got \(response)") }
+        XCTAssertEqual(url.absoluteString, "https://y.com")
+
+        let none = NotificationPayload.make(
+            message: message(actions: unsupported), topicConfig: TopicConfig(name: "alerts"), serverConfig: server)
+        XCTAssertNil(none.category.identifier)
+    }
+
+    func testCopyMessageActionRoundTripsToText() {
+        let payload = NotificationPayload.make(
+            message: message(actions: [action("copy", value: "123456"), action("copy")]),
+            topicConfig: TopicConfig(name: "alerts"), serverConfig: server)
+        let response = NotificationResponseAction.forAction(identifier: "ntfy-action-0", userInfo: payload.userInfo, topicConfig: nil)
+        guard case .copy(let text) = response else { return XCTFail("expected copy, got \(response)") }
+        XCTAssertEqual(text, "123456")
+
+        let withoutValue = NotificationResponseAction.forAction(identifier: "ntfy-action-1", userInfo: payload.userInfo, topicConfig: nil)
+        guard case .none = withoutValue else { return XCTFail("expected none, got \(withoutValue)") }
     }
 
     func testNoActionsMeansNoCategory() {

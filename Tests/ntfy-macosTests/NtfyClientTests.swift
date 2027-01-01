@@ -10,34 +10,47 @@ import XCTest
 /// Intercepts URLSession requests and returns HTTP 200 without sending any data,
 /// simulating a stale connection where the server stops sending keepalives.
 final class HoldingURLProtocol: URLProtocol {
-    static let requestCountLock = NSLock()
+    // URLSession calls startLoading on its own threads, so `lock` guards the shared state
+    private static let lock = NSLock()
     nonisolated(unsafe) private static var _requestCount = 0
+    nonisolated(unsafe) private static var _onRequest: ((Int) -> Void)?
+
     static var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _requestCount
+    }
+    static var onRequest: ((Int) -> Void)? {
         get {
-            requestCountLock.lock()
-            defer { requestCountLock.unlock() }
-            return _requestCount
+            lock.lock()
+            defer { lock.unlock() }
+            return _onRequest
         }
         set {
-            requestCountLock.lock()
-            defer { requestCountLock.unlock() }
-            _requestCount = newValue
+            lock.lock()
+            defer { lock.unlock() }
+            _onRequest = newValue
         }
     }
-    nonisolated(unsafe) static var onRequest: ((Int) -> Void)?
 
     static func reset() {
-        requestCount = 0
-        onRequest = nil
+        lock.lock()
+        defer { lock.unlock() }
+        _requestCount = 0
+        _onRequest = nil
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let count = HoldingURLProtocol.requestCount + 1
-        HoldingURLProtocol.requestCount = count
-        HoldingURLProtocol.onRequest?(count)
+        HoldingURLProtocol.lock.lock()
+        HoldingURLProtocol._requestCount += 1
+        let count = HoldingURLProtocol._requestCount
+        let onRequest = HoldingURLProtocol._onRequest
+        HoldingURLProtocol.lock.unlock()
+        // Called without the lock: the callback may use this class
+        onRequest?(count)
 
         // Return HTTP 200 but never send data or finish — simulates stale connection
         let response = HTTPURLResponse(
@@ -70,7 +83,21 @@ final class ScriptedURLProtocol: URLProtocol {
     nonisolated(unsafe) private static var _authorizations: [String?] = []
     nonisolated(unsafe) private static var _activeCount = 0
     nonisolated(unsafe) private static var generation = 0
-    nonisolated(unsafe) static var respond: ((Int) -> Response) = { _ in Response() }
+    nonisolated(unsafe) private static var _respond: ((Int) -> Response) = { _ in Response() }
+
+    /// The response to each request, by its position from 1
+    static var respond: ((Int) -> Response) {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _respond
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _respond = newValue
+        }
+    }
 
     static var requests: [URL] {
         lock.lock()
@@ -96,7 +123,7 @@ final class ScriptedURLProtocol: URLProtocol {
         _authorizations = []
         _activeCount = 0
         generation += 1  // Loads left over from earlier tests no longer count
-        respond = { _ in Response() }
+        _respond = { _ in Response() }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -111,9 +138,10 @@ final class ScriptedURLProtocol: URLProtocol {
         ScriptedURLProtocol._authorizations.append(request.value(forHTTPHeaderField: "Authorization"))
         ScriptedURLProtocol._activeCount += 1
         let index = ScriptedURLProtocol._requests.count
+        let respond = ScriptedURLProtocol._respond
         ScriptedURLProtocol.lock.unlock()
 
-        let scripted = ScriptedURLProtocol.respond(index)
+        let scripted = respond(index)
         // Like ntfy: an explicit Content-Type (URLSession otherwise buffers to sniff it),
         // and error responses carry a JSON body and then close.
         let response = HTTPURLResponse(

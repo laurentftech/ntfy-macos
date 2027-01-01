@@ -21,6 +21,7 @@ Receive push notifications on your Mac from any source — servers, IoT devices,
 
 - **Native macOS Notifications**: Rich notifications with SF Symbols and local images
 - **Multi-Server Support**: Connect to multiple ntfy servers simultaneously
+- **Grouped by Topic**: Notification Center keeps the notifications of each topic together
 - **Emoji Tags**: Automatic conversion of ntfy tags to emojis in notification titles
 - **Interactive Actions**: Add custom buttons to notifications that execute scripts or open URLs
 - **Automatic Script Execution**: Run shell scripts automatically when messages arrive
@@ -214,6 +215,7 @@ Here’s a summary of how actions are handled:
 | ----------- | ------------- | ----------------------- | --------------------------- |
 | view        | ✅ Standard    | ✅ Supported             | ✅ Supported                 |
 | http        | ✅ Standard    | ✅ Supported             | ❌ Not supported (by design) |
+| copy        | ✅ Standard    | ✅ Supported             | ❌ Not supported             |
 | broadcast   | ✅ Standard    | ❌ Ignored (Android-only)| ❌ Not applicable            |
 | script      | ❌             | ❌ Blocked               | ✅ Supported                 |
 | applescript | ❌             | ❌ Blocked               | ✅ Supported                 |
@@ -221,7 +223,7 @@ Here’s a summary of how actions are handled:
 
 > `script`, `applescript`, and `shortcut` actions are **only available via config.yml** — they cannot be triggered from message payloads. This prevents remote code execution.
 
-**Note:** `applescript` and `shortcut` are **ntfy-macos client-specific action types**. Only `view`, `http`, `broadcast`, and `dismiss` are part of the official ntfy protocol.
+**Note:** `applescript` and `shortcut` are **ntfy-macos client-specific action types**. Only `view`, `http`, `copy`, and `broadcast` are part of the official ntfy protocol.
 
 ## CLI Commands
 

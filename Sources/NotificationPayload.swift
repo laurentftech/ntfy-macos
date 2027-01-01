@@ -26,6 +26,10 @@ struct NotificationPayload {
     /// Notifications show at most this many actions.
     static let maxActions = 4
 
+    /// Message action types that do something on macOS. Others get no button: `broadcast` is
+    /// Android-only, and `script`, `shortcut` and `applescript` may only come from the config.
+    static let messageActionTypes: Set<String> = ["view", "http", "copy"]
+
     /// Priority of a message that doesn't set one.
     static let defaultPriority = 3
 
@@ -58,7 +62,7 @@ struct NotificationPayload {
         let category: Category
         if let actions = topicConfig.actions, !actions.isEmpty {
             category = .config(id: "topic-\(message.topic)-actions", actions: actions)
-        } else if let messageActions = message.actions, !messageActions.isEmpty {
+        } else if let messageActions = message.actions?.filter({ messageActionTypes.contains($0.action) }), !messageActions.isEmpty {
             category = .message(id: "msg-\(message.id)-actions", actions: messageActions)
             userInfo.merge(messageActionUserInfo(messageActions)) { _, new in new }
         } else {
@@ -77,6 +81,11 @@ struct NotificationPayload {
             category: .none,
             userInfo: [:]
         )
+    }
+
+    /// Groups the notifications of a topic in Notification Center.
+    static func threadIdentifier(topic: String, serverURL: String?) -> String {
+        "\(serverURL ?? "local")/\(topic)"
     }
 
     /// Identifier of the notification request. Messages of one sequence share it, so that macOS
@@ -119,12 +128,16 @@ struct NotificationPayload {
         var actionUrls: [String: String] = [:]
         var actionTypes: [String: String] = [:]
         var actionDetailsJson: [String: String] = [:]
+        var actionValues: [String: String] = [:]
         for (index, action) in actions.enumerated() {
             let key = messageActionIdentifier(at: index)
             if let url = action.url {
                 actionUrls[key] = url
             }
             actionTypes[key] = action.action
+            if let value = action.value {
+                actionValues[key] = value
+            }
             if action.action == "http" {
                 var details: [String: Any] = [:]
                 details["method"] = action.method ?? "POST"
@@ -146,6 +159,7 @@ struct NotificationPayload {
             "actionUrls": actionUrls,
             "actionTypes": actionTypes,
             "actionDetailsJson": actionDetailsJson,
+            "actionValues": actionValues,
         ]
     }
 }
@@ -154,6 +168,7 @@ struct NotificationPayload {
 enum NotificationResponseAction {
     case openURL(URL)
     case http(URLRequest)
+    case copy(String)
     case script(path: String, argument: String)
     case shortcut(name: String, input: String)
     case appleScript(source: String)
@@ -183,6 +198,11 @@ enum NotificationResponseAction {
         if identifier.hasPrefix("ntfy-action-") {
             let actionTypes = userInfo["actionTypes"] as? [String: String] ?? [:]
             let actionType = actionTypes[identifier] ?? "view"
+
+            if actionType == "copy" {
+                let values = userInfo["actionValues"] as? [String: String]
+                return values?[identifier].map { .copy($0) } ?? .none
+            }
 
             if actionType == "http",
                 let actionDetailsJson = userInfo["actionDetailsJson"] as? [String: String],
