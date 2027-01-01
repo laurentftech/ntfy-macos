@@ -136,6 +136,8 @@ final class PermissionHelperErrorTests: XCTestCase {
         func add(_ request: UNNotificationRequest, completion: @escaping @Sendable (Error?) -> Void) { completion(nil) }
         func notificationCategories(completion: @escaping @Sendable (Set<UNNotificationCategory>) -> Void) { completion([]) }
         func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
+        func deliveredContent(identifier: String, completion: @escaping @Sendable (UNNotificationContent?) -> Void) { completion(nil) }
+        func removeDelivered(identifier: String) {}
         func authorizationStatus(completion: @escaping @Sendable (UNAuthorizationStatus) -> Void) { completion(.notDetermined) }
         func requestAuthorization(completion: @escaping @Sendable (Bool, Error?) -> Void) {
             completion(false, NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"]))

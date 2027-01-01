@@ -304,6 +304,13 @@ final class NtfyMacOS: NtfyClientDelegate, @unchecked Sendable {
     }
 
     func ntfyClient(_ client: NtfyClient, didReceiveMessage message: NtfyMessage) {
+        // Clear and delete events carry no content: they only withdraw a notification
+        if message.isRemoval {
+            Log.info("Received \(message.event) on topic '\(message.topic)' for sequence \(message.effectiveSequenceId)")
+            ensureNotificationManager().removeNotification(for: message, serverURL: client.serverURL)
+            return
+        }
+
         Log.info("📩 Received message on topic '\(message.topic)': \(message.message ?? "")")
 
         let topicConfig = ConfigManager.shared.topicConfig(for: message.topic)
@@ -316,7 +323,7 @@ final class NtfyMacOS: NtfyClientDelegate, @unchecked Sendable {
         }
 
         // Show notification (respects silent flag)
-        ensureNotificationManager().showNotification(for: message, topicConfig: topicConfig)
+        ensureNotificationManager().showNotification(for: message, topicConfig: topicConfig, serverURL: client.serverURL)
     }
 
     func ntfyClient(_ client: NtfyClient, didEncounterError error: Error) {

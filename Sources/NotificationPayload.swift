@@ -26,6 +26,12 @@ struct NotificationPayload {
     /// Notifications show at most this many actions.
     static let maxActions = 4
 
+    /// Priority of a message that doesn't set one.
+    static let defaultPriority = 3
+
+    /// `userInfo` key of the message's priority, compared when an update arrives.
+    static let priorityKey = "priority"
+
     let title: String
     let body: String
     let category: Category
@@ -71,6 +77,12 @@ struct NotificationPayload {
             category: .none,
             userInfo: [:]
         )
+    }
+
+    /// Identifier of the notification request. Messages of one sequence share it, so that macOS
+    /// replaces the notification; the server and topic keep equal sequence IDs apart.
+    static func requestIdentifier(for message: NtfyMessage, serverURL: String?) -> String {
+        "ntfy:\(serverURL ?? "local")/\(message.topic)/\(message.effectiveSequenceId)"
     }
 
     /// Determines where a click on the notification goes. Priority order:

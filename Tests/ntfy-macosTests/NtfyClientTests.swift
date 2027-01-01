@@ -408,6 +408,32 @@ final class NtfyClientTests: XCTestCase {
         client.disconnect()
     }
 
+    @MainActor func testClearAndDeleteEventsAreDelivered() {
+        ScriptedURLProtocol.reset()
+        ScriptedURLProtocol.respond = { _ in
+            .init(lines: [
+                messageLine(id: "m1"),
+                #"{"id":"c1","time":1700000001,"event":"message_clear","topic":"test","sequence_id":"m1"}"#,
+                #"{"id":"d1","time":1700000002,"event":"message_delete","topic":"test","sequence_id":"m1"}"#,
+            ])
+        }
+        var received: [NtfyMessage] = []
+        let delegate = MockNtfyDelegate()
+        delegate.onMessage = { received.append($0) }
+
+        let client = NtfyClient(
+            serverURL: "https://ntfy.sh", topics: ["test"],
+            watchdogInterval: 60.0, baseReconnectDelay: 0.0,
+            urlSessionConfiguration: makeScriptedSessionConfig()
+        )
+        client.delegate = delegate
+        client.connect()
+        XCTAssertTrue(waitUntil { received.count == 3 })
+        XCTAssertEqual(received.map(\.isRemoval), [false, true, true])
+        XCTAssertEqual(received.map(\.effectiveSequenceId), ["m1", "m1", "m1"])
+        client.disconnect()
+    }
+
     /// A non-200 response must schedule a retry instead of leaving the client dead.
     @MainActor func testNon200ResponseTriggersReconnect() {
         ScriptedURLProtocol.reset()

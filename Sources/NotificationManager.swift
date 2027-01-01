@@ -19,6 +19,8 @@ final class NotificationManager: NSObject, @unchecked Sendable {
     private var _scriptRunner: (any ScriptRunnerProtocol)?
     private let openURL: @Sendable (URL) -> Void
     private let urlSession: URLSession
+    /// Keeps the posts, updates and removals of messages in the order they were received
+    private let sequenceQueue = CompletionQueue()
 
     /// - Parameters:
     ///   - center: notification center to use; nil means the system one, created on first use
@@ -111,10 +113,12 @@ final class NotificationManager: NSObject, @unchecked Sendable {
         center.authorizationStatus(completion: completion)
     }
 
-    /// Displays a notification based on an ntfy message and topic configuration
-    func showNotification(for message: NtfyMessage, topicConfig: TopicConfig?) {
+    /// Displays a notification based on an ntfy message and topic configuration. A message that
+    /// belongs to an existing sequence replaces that sequence's notification.
+    /// - Parameter serverURL: server the message came from; nil for local notifications
+    func showNotification(for message: NtfyMessage, topicConfig: TopicConfig?, serverURL: String? = nil) {
         guard let topicConfig = topicConfig else {
-            showBasicNotification(for: message)
+            showBasicNotification(for: message, serverURL: serverURL)
             return
         }
 
@@ -159,7 +163,45 @@ final class NotificationManager: NSObject, @unchecked Sendable {
         }
         content.userInfo = payload.userInfo
 
-        post(content, failureMessage: "Failed to show notification")
+        post(content, for: message, serverURL: serverURL)
+    }
+
+    /// Withdraws the notification of a sequence that was cleared or deleted
+    func removeNotification(for message: NtfyMessage, serverURL: String?) {
+        let center = center
+        let identifier = NotificationPayload.requestIdentifier(for: message, serverURL: serverURL)
+        sequenceQueue.run { done in
+            center.removeDelivered(identifier: identifier)
+            done()
+        }
+    }
+
+    /// Posts a message's notification, replacing the one its sequence already shows. An update
+    /// is silent while the previous notification is still there, unless its priority is higher.
+    private func post(_ content: UNMutableNotificationContent, for message: NtfyMessage, serverURL: String?) {
+        let center = center
+        let identifier = NotificationPayload.requestIdentifier(for: message, serverURL: serverURL)
+        let priority = message.priority ?? NotificationPayload.defaultPriority
+        content.userInfo[NotificationPayload.priorityKey] = priority
+
+        // The first message of a sequence is queued too, so that a removal can't overtake it
+        sequenceQueue.run { done in
+            center.deliveredContent(identifier: identifier) { previous in
+                if let previous {
+                    let previousPriority =
+                        previous.userInfo[NotificationPayload.priorityKey] as? Int ?? NotificationPayload.defaultPriority
+                    if priority <= previousPriority {
+                        content.sound = nil
+                    }
+                }
+                center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
+                    if let error {
+                        Log.error("Failed to show notification: \(error)")
+                    }
+                    done()
+                }
+            }
+        }
     }
 
     /// Adds a notification request for immediate delivery
@@ -173,13 +215,13 @@ final class NotificationManager: NSObject, @unchecked Sendable {
     }
 
     /// Shows a basic notification without topic configuration
-    private func showBasicNotification(for message: NtfyMessage) {
+    private func showBasicNotification(for message: NtfyMessage, serverURL: String?) {
         let payload = NotificationPayload.basic(message: message)
         let content = UNMutableNotificationContent()
         content.title = payload.title
         content.body = payload.body
         applyStyle(for: message.priority, to: content)
-        post(content, failureMessage: "Failed to show notification")
+        post(content, for: message, serverURL: serverURL)
     }
 
     /// Sets interruption level and sound from the ntfy priority and the configured sounds
@@ -424,6 +466,9 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
 /// The real center only works inside an app bundle, so tests substitute a fake.
 protocol NotificationCenterClient: AnyObject, Sendable {
     func add(_ request: UNNotificationRequest, completion: @escaping @Sendable (Error?) -> Void)
+    /// The content of the notification shown under `identifier`, or nil if there is none
+    func deliveredContent(identifier: String, completion: @escaping @Sendable (UNNotificationContent?) -> Void)
+    func removeDelivered(identifier: String)
     func notificationCategories(completion: @escaping @Sendable (Set<UNNotificationCategory>) -> Void)
     func setNotificationCategories(_ categories: Set<UNNotificationCategory>)
     func authorizationStatus(completion: @escaping @Sendable (UNAuthorizationStatus) -> Void)
