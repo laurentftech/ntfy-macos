@@ -304,6 +304,25 @@ final class NtfyMacOSServiceTests: XCTestCase {
         XCTAssertEqual(center.requests.count, 2)
     }
 
+    func testDeleteEventRemovesNotificationWithoutRunningScript() throws {
+        try writeConfig(twoServers)
+        let service = makeService()
+        try service.serve(configPath: configPath)
+        let client = NtfyClient(serverURL: "https://one.invalid", topics: ["alerts"])
+
+        service.ntfyClient(client, didReceiveMessage: message(topic: "alerts"))
+        XCTAssertEqual(center.delivered.count, 1)
+        service.ntfyClient(
+            client,
+            didReceiveMessage: NtfyMessage(
+                id: "id2", time: 43, event: "message_delete", topic: "alerts", message: nil, title: nil,
+                priority: nil, tags: nil, click: nil, actions: nil, attachment: nil, contentType: nil, sequenceId: "id1"))
+
+        XCTAssertTrue(center.delivered.isEmpty)
+        XCTAssertEqual(center.requests.count, 1)
+        XCTAssertEqual(runner.calls.count, 1)
+    }
+
     func testConnectionEventsAreForwarded() throws {
         try writeConfig(twoServers)
         let service = makeService()

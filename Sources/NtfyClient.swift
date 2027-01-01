@@ -24,10 +24,33 @@ struct NtfyMessage: Codable {
     let actions: [NtfyAction]?
     let attachment: NtfyAttachment?
     let contentType: String?  // "text/markdown" when markdown is enabled
+    /// Links messages that update, clear or delete the same notification. The server omits it
+    /// when it equals `id`; use `effectiveSequenceId` to identify the sequence.
+    var sequenceId: String? = nil
+
+    /// Event names of the messages handed to the delegate.
+    enum Event {
+        static let message = "message"
+        static let clear = "message_clear"
+        static let delete = "message_delete"
+        static let delivered: Set<String> = [message, clear, delete]
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, time, event, topic, message, title, priority, tags, click, actions, attachment
         case contentType = "content_type"
+        case sequenceId = "sequence_id"
+    }
+
+    /// The sequence this message belongs to; a message without one starts its own.
+    var effectiveSequenceId: String {
+        if let sequenceId, !sequenceId.isEmpty { return sequenceId }
+        return id
+    }
+
+    /// Returns true if this message withdraws a notification instead of carrying content
+    var isRemoval: Bool {
+        event == Event.clear || event == Event.delete
     }
 
     /// Returns true if this message contains markdown content
@@ -75,7 +98,7 @@ struct NtfyMessage: Codable {
 /// Callbacks from a task that is no longer the current `dataTask` are ignored, so a
 /// cancelled or replaced subscription can never reset state or deliver messages.
 final class NtfyClient: NSObject, @unchecked Sendable {
-    private let serverURL: String
+    let serverURL: String
     private let topics: [String]
     private let fetchMissed: Bool
     private var authToken: String?
@@ -413,7 +436,7 @@ final class NtfyClient: NSObject, @unchecked Sendable {
             let data = Data(line.utf8)
             let message = try JSONDecoder().decode(NtfyMessage.self, from: data)
 
-            guard message.event == "message" else { return }
+            guard NtfyMessage.Event.delivered.contains(message.event) else { return }
 
             // A message ID unknown to the server makes `since=<id>` return the whole
             // cache, so drop anything older than what was already seen.

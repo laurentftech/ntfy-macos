@@ -16,6 +16,45 @@ final class FakeNotificationCenter: NotificationCenterClient, @unchecked Sendabl
     var status: UNAuthorizationStatus = .authorized
     var grant = true
     var addError: Error?
+    private var _delivered: [String: UNNotificationContent] = [:]
+    private var heldQueries: [@Sendable () -> Void]?
+
+    /// Notifications on screen, by identifier.
+    var delivered: [String: UNNotificationContent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _delivered
+    }
+
+    /// Leaves `deliveredContent` queries unanswered until `answerQueries()`.
+    func holdQueries() {
+        lock.lock()
+        heldQueries = []
+        lock.unlock()
+    }
+
+    func answerQueries() {
+        lock.lock()
+        let held = heldQueries ?? []
+        heldQueries = nil
+        lock.unlock()
+        for answer in held { answer() }
+    }
+
+    func deliveredContent(identifier: String, completion: @escaping @Sendable (UNNotificationContent?) -> Void) {
+        let answer: @Sendable () -> Void = { completion(self.delivered[identifier]) }
+        lock.lock()
+        let isHeld = heldQueries != nil
+        if isHeld { heldQueries?.append(answer) }
+        lock.unlock()
+        if !isHeld { answer() }
+    }
+
+    func removeDelivered(identifier: String) {
+        lock.lock()
+        _delivered[identifier] = nil
+        lock.unlock()
+    }
 
     var requests: [UNNotificationRequest] {
         lock.lock()
@@ -31,6 +70,7 @@ final class FakeNotificationCenter: NotificationCenterClient, @unchecked Sendabl
     func add(_ request: UNNotificationRequest, completion: @escaping @Sendable (Error?) -> Void) {
         lock.lock()
         _requests.append(request)
+        if addError == nil { _delivered[request.identifier] = request.content }
         lock.unlock()
         completion(addError)
     }
@@ -147,11 +187,11 @@ final class NotificationManagerFlowTests: XCTestCase {
         try ConfigManager.shared.loadConfig(from: configPath)
     }
 
-    private func message(topic: String = "alerts", priority: Int? = nil, click: String? = nil, actions: [NtfyMessage.NtfyAction]? = nil)
-        -> NtfyMessage
-    {
+    private func message(
+        id: String = "m1", topic: String = "alerts", priority: Int? = nil, click: String? = nil, actions: [NtfyMessage.NtfyAction]? = nil
+    ) -> NtfyMessage {
         NtfyMessage(
-            id: "m1", time: 1, event: "message", topic: topic, message: "body", title: "Title",
+            id: id, time: 1, event: "message", topic: topic, message: "body", title: "Title",
             priority: priority, tags: nil, click: click, actions: actions, attachment: nil, contentType: nil)
     }
 
@@ -222,8 +262,8 @@ final class NotificationManagerFlowTests: XCTestCase {
     func testConfiguredSoundsAreApplied() throws {
         for (sound, high) in [("none", "default"), ("default", "none"), ("hero", "sosumi")] {
             try loadConfig(sound: sound, highSound: high)
-            manager.showNotification(for: message(topic: "news"), topicConfig: nil)
-            manager.showNotification(for: message(topic: "news", priority: 4), topicConfig: nil)
+            manager.showNotification(for: message(id: "\(sound)-routine", topic: "news"), topicConfig: nil)
+            manager.showNotification(for: message(id: "\(sound)-high", topic: "news", priority: 4), topicConfig: nil)
         }
         let sounds = center.requests.map { $0.content.sound }
         XCTAssertNil(sounds[0], "notification_sound: none")
@@ -232,6 +272,94 @@ final class NotificationManagerFlowTests: XCTestCase {
         XCTAssertNil(sounds[3], "notification_sound_high: none")
         XCTAssertNotNil(sounds[4])
         XCTAssertNotNil(sounds[5])
+    }
+
+    // MARK: - Sequences
+
+    private func sequenceMessage(
+        _ id: String, sequence: String? = nil, event: String = "message", topic: String = "news", priority: Int? = nil
+    ) -> NtfyMessage {
+        NtfyMessage(
+            id: id, time: 1, event: event, topic: topic, message: "body \(id)", title: "Title",
+            priority: priority, tags: nil, click: nil, actions: nil, attachment: nil, contentType: nil, sequenceId: sequence)
+    }
+
+    private func show(_ message: NtfyMessage, server: String = "https://open.invalid") {
+        manager.showNotification(
+            for: message, topicConfig: ConfigManager.shared.topicConfig(for: message.topic), serverURL: server)
+    }
+
+    func testUpdateSilentlyReplacesTheNotificationOfItsSequence() {
+        show(sequenceMessage("m1", sequence: "job"))
+        show(sequenceMessage("m2", sequence: "job"))
+
+        XCTAssertEqual(center.delivered.values.map(\.body), ["body m2"])
+        XCTAssertNotNil(center.requests[0].content.sound)
+        XCTAssertNil(center.requests[1].content.sound)
+    }
+
+    func testFirstMessageIdCanBeUsedAsSequenceId() {
+        show(sequenceMessage("m1"))
+        show(sequenceMessage("m2", sequence: "m1"))
+        XCTAssertEqual(center.delivered.values.map(\.body), ["body m2"])
+    }
+
+    func testUpdateOfUnconfiguredTopicReplacesItsNotification() {
+        show(sequenceMessage("m1", sequence: "job", topic: "unknown"))
+        show(sequenceMessage("m2", sequence: "job", topic: "unknown"))
+        XCTAssertEqual(center.delivered.values.map(\.body), ["body m2"])
+    }
+
+    func testSequencesOfOtherServersAndTopicsAreKeptApart() {
+        show(sequenceMessage("m1", sequence: "job"))
+        show(sequenceMessage("m2", sequence: "job"), server: "https://other.invalid")
+        show(sequenceMessage("m3", sequence: "job", topic: "alerts"))
+        XCTAssertEqual(center.delivered.count, 3)
+    }
+
+    func testUpdateIsAudibleWhenItsPriorityIsHigher() {
+        show(sequenceMessage("m1", sequence: "job"))
+        show(sequenceMessage("m2", sequence: "job", priority: 5))
+        show(sequenceMessage("m3", sequence: "job", priority: 5))
+        XCTAssertEqual(center.requests.map { $0.content.sound != nil }, [true, true, false])
+    }
+
+    func testUpdateIsAudibleOnceThePreviousNotificationIsGone() {
+        show(sequenceMessage("m1", sequence: "job"))
+        center.removeDelivered(identifier: center.requests[0].identifier)
+        show(sequenceMessage("m2", sequence: "job"))
+        XCTAssertNotNil(center.requests[1].content.sound)
+    }
+
+    func testClearAndDeleteRemoveOnlyTheirSequence() {
+        for event in ["message_clear", "message_delete"] {
+            show(sequenceMessage("m1", sequence: "job"))
+            show(sequenceMessage("m2"))
+            manager.removeNotification(
+                for: sequenceMessage("m3", sequence: "job", event: event), serverURL: "https://open.invalid")
+            XCTAssertEqual(center.delivered.values.map(\.body), ["body m2"], event)
+        }
+    }
+
+    func testRemovalWaitsForThePostInProgress() {
+        for first in [sequenceMessage("m1"), sequenceMessage("m2", sequence: "m1")] {
+            let posted = center.requests.count
+            center.holdQueries()
+            show(first)
+            manager.removeNotification(
+                for: sequenceMessage("m3", sequence: "m1", event: "message_delete"), serverURL: "https://open.invalid")
+            center.answerQueries()
+            XCTAssertEqual(center.requests.count, posted + 1)
+            XCTAssertTrue(center.delivered.isEmpty)
+        }
+    }
+
+    func testFailedUpdateDoesNotBlockTheNextOne() {
+        center.addError = NSError(domain: "test", code: 1)
+        show(sequenceMessage("m1", sequence: "job"))
+        center.addError = nil
+        show(sequenceMessage("m2", sequence: "job"))
+        XCTAssertEqual(center.delivered.values.map(\.body), ["body m2"])
     }
 
     func testUpdateAndTestNotifications() throws {

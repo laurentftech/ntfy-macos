@@ -145,4 +145,12 @@ final class NtfyMessageTests: XCTestCase {
 
         XCTAssertEqual(message.event, "keepalive")
     }
+
+    func testSequenceIdFallsBackToMessageId() throws {
+        for (field, expected) in [("", "m1"), (#","sequence_id":"""#, "m1"), (#","sequence_id":"job""#, "job")] {
+            let json = #"{"id":"m1","time":1,"event":"message","topic":"test"\#(field)}"#
+            let message = try JSONDecoder().decode(NtfyMessage.self, from: Data(json.utf8))
+            XCTAssertEqual(message.effectiveSequenceId, expected)
+        }
+    }
 }

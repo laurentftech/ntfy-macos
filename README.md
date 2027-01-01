@@ -24,6 +24,7 @@ Receive push notifications on your Mac from any source — servers, IoT devices,
 - **Emoji Tags**: Automatic conversion of ntfy tags to emojis in notification titles
 - **Interactive Actions**: Add custom buttons to notifications that execute scripts or open URLs
 - **Automatic Script Execution**: Run shell scripts automatically when messages arrive
+- **Updates in Place**: Messages with the same sequence ID replace their notification, and can clear or delete it
 - **Silent Notifications**: Receive messages without displaying notification banners
 - **Secure Authentication**: Store tokens securely in macOS Keychain
 - **Robust Reconnection**: Handles network interruptions and sleep/wake gracefully
@@ -441,6 +442,20 @@ ntfy priority levels map to macOS interruption levels and sounds:
 | 1-2 (min/low) | Passive       | none — delivered quietly to Notification Center, no banner |
 
 Note: release builds are ad-hoc signed, so macOS does not grant the critical-alert or time-sensitive entitlements. Priority 4-5 are therefore displayed like normal notifications and do not bypass Focus modes; use `notification_sound_high` to make them stand out.
+
+## Updating and Removing Notifications
+
+Messages published with the same [sequence ID](https://docs.ntfy.sh/publish/#updating-deleting-notifications) replace each other instead of piling up, for example to follow a long job. This needs a server that supports sequence IDs.
+
+```bash
+curl -d "Backup 10%" ntfy.sh/mytopic/backup-42
+curl -d "Backup 80%" ntfy.sh/mytopic/backup-42   # replaces the notification
+curl -X DELETE ntfy.sh/mytopic/backup-42         # removes it
+```
+
+- An update makes no sound while the previous notification is still shown, unless its priority is higher.
+- Clearing (`PUT /mytopic/backup-42/clear`) and deleting both remove the notification from Notification Center.
+- `auto_run_script` runs for every update, but not when a notification is cleared or deleted.
 
 ## SF Symbols
 
