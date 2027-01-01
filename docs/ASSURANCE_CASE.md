@@ -38,6 +38,8 @@ can edit the config and the scripts directly.
 | A message names a program to run | High × high | Scripts, Shortcuts and AppleScript come only from the local config (`NotificationResponseAction.forAction`, `TopicConfig`). An action in a message can only be a URL or an HTTP request |
 | Shell injection through the message's text | High × high | The text is passed as one single-quoted argument, with quotes escaped (`ScriptRunner.buildShellCommand`), and in environment variables. Shortcuts get it in a private temporary file |
 | A message opens a dangerous URL (`file:`, another app's scheme) | High × medium | `URLOpenPolicy` runs before any URL is opened: `http` and `https` only by default, and optional allowed domains. Nothing opens without a click |
+| A message makes the app contact a server the sender chose, revealing the user's IP address | High × low | An attached image is only downloaded from the ntfy server the message came from, at the path of uploaded files, without redirects or token (`AttachmentPreview`). Any other attachment opens on a click, through `URLOpenPolicy` |
+| A huge or endless attachment | Medium × low | Downloads stop at 10 MB and after 5 seconds |
 | Token stolen from disk | Medium × high | Tokens are stored in the Keychain |
 | Token or message read on the network | Medium × high | HTTPS through URLSession, with certificate checks. The app has no exception to App Transport Security |
 | A web page posts to the local server (cross-site request, DNS rebinding) | Medium × low | Requests with an `Origin` header or a `Host` other than loopback are refused |

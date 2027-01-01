@@ -90,6 +90,12 @@ struct NtfyMessage: Codable {
         let type: String?
         let size: Int?
         let expires: Int?
+
+        /// Whether the server has already deleted the file
+        func isExpired(at date: Date) -> Bool {
+            guard let expires else { return false }
+            return TimeInterval(expires) <= date.timeIntervalSince1970
+        }
     }
 }
 

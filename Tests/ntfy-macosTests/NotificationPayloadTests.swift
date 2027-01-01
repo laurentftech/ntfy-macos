@@ -178,6 +178,56 @@ final class NotificationPayloadTests: XCTestCase {
         guard case .none = withoutValue else { return XCTFail("expected none, got \(withoutValue)") }
     }
 
+    // MARK: - Attachments
+
+    private func attachmentPayload(
+        url: String = "https://files.example.com/a.pdf", expires: Int? = nil, actions: [NtfyMessage.NtfyAction]? = nil,
+        topicConfig: TopicConfig = TopicConfig(name: "alerts"), serverConfig: ServerConfig? = nil
+    ) -> NotificationPayload {
+        let message = NtfyMessage(
+            id: "m1", time: 1, event: "message", topic: "alerts", message: "File", title: nil, priority: nil, tags: nil, click: nil,
+            actions: actions, attachment: .init(name: "a.pdf", url: url, type: "application/pdf", size: 1, expires: expires),
+            contentType: nil)
+        return NotificationPayload.make(message: message, topicConfig: topicConfig, serverConfig: serverConfig)
+    }
+
+    func testAttachmentGetsAButtonThatOpensIt() {
+        let payload = attachmentPayload()
+        XCTAssertEqual(payload.buttons, [.init(identifier: "open-attachment", title: "Open Attachment")])
+        XCTAssertEqual(payload.categoryIdentifier, "no-actions-attachment")
+        let response = NotificationResponseAction.forAction(identifier: "open-attachment", userInfo: payload.userInfo, topicConfig: nil)
+        guard case .openURL(let url) = response else { return XCTFail("expected openURL, got \(response)") }
+        XCTAssertEqual(url.absoluteString, "https://files.example.com/a.pdf")
+
+        guard case .none = NotificationResponseAction.forAction(identifier: "open-attachment", userInfo: [:], topicConfig: nil) else {
+            return XCTFail("expected none without a stored URL")
+        }
+    }
+
+    func testAttachmentButtonFollowsTheOtherButtonsIfThereIsRoom() {
+        let config = TopicConfig(name: "alerts", actions: [NotificationAction(title: "Run", type: "script", path: "/tmp/a.sh")])
+        let withConfig = attachmentPayload(topicConfig: config)
+        XCTAssertEqual(withConfig.buttons.map(\.identifier), ["action-run", "open-attachment"])
+        // Messages without an attachment keep the topic's own category
+        XCTAssertEqual(withConfig.categoryIdentifier, "topic-alerts-actions-attachment")
+
+        let three = (0..<3).map { action("view", label: "\($0)", url: "https://x.com") }
+        XCTAssertEqual(attachmentPayload(actions: three).buttons.last?.identifier, "open-attachment")
+        let four = three + [action("view", label: "3", url: "https://x.com")]
+        XCTAssertEqual(attachmentPayload(actions: four).buttons.map(\.title), ["0", "1", "2", "3"])
+    }
+
+    func testAttachmentThatCannotBeOpenedGetsNoButton() {
+        let restricted = ServerConfig(url: "https://ntfy.sh", topics: [TopicConfig(name: "alerts")], allowedDomains: ["ntfy.sh"])
+        for payload in [
+            attachmentPayload(expires: 1), attachmentPayload(url: "file:///etc/passwd"), attachmentPayload(url: ""),
+            attachmentPayload(serverConfig: restricted),
+        ] {
+            XCTAssertTrue(payload.buttons.isEmpty)
+            XCTAssertNil(payload.categoryIdentifier)
+        }
+    }
+
     func testNoActionsMeansNoCategory() {
         let payload = NotificationPayload.make(message: message(), topicConfig: TopicConfig(name: "alerts"), serverConfig: server)
         XCTAssertNil(payload.category.identifier)

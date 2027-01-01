@@ -71,7 +71,8 @@ flowchart LR
 | `ConfigWatcher.swift` | Watches the config file with a `DispatchSource` and re-arms itself when editors replace the file (delete and rename). |
 | `NotificationPayload.swift` | Pure logic that turns a message and its topic config into what the notification shows and carries: text, click target, actions. Also `URLOpenPolicy`, which decides whether a URL may be opened. |
 | `NotificationManager.swift` | Posts notifications through `NotificationCenterClient`: priority styles and sounds, icons, action categories. It also handles clicks and action buttons (open a URL, run a script, Shortcut or AppleScript, send an HTTP action). |
-| `CompletionQueue.swift` | Runs asynchronous operations one at a time, in order. |
+| `AttachmentPreview.swift` | Decides whether an attached image may be downloaded (only from the message's own server), and downloads it with a size and time limit. |
+| `CompletionQueue.swift` | Runs asynchronous operations with the same key one at a time, in order. |
 | `NotificationActionResolver.swift` | Not used by the app, only by its own tests. `NotificationResponseAction`, in `NotificationPayload.swift`, resolves clicks. |
 | `SystemNotificationCenter.swift` | The real `UNUserNotificationCenter` behind `NotificationCenterClient`. It works only inside the app bundle, so it is excluded from coverage. |
 | `ScriptRunner.swift` | Runs shell scripts, Shortcuts (`/usr/bin/shortcuts`) and AppleScript (`/usr/bin/osascript`) in the background. |
@@ -106,7 +107,8 @@ flowchart LR
    - registers a category for the action buttons;
    - posts the notification under an identifier made of the server, topic and
      sequence ID, so an update replaces the previous one. Posts and removals go
-     through a `CompletionQueue`, which keeps them in order.
+     through a `CompletionQueue`, which keeps those of a sequence in order. If the
+     message has an image to preview, its notification waits for the download.
 4. When the user clicks the notification or a button, `NotificationManager.handleResponse`
    turns the response into a `NotificationResponseAction`:
    - a URL is opened only if `URLOpenPolicy` allows it, under the server's

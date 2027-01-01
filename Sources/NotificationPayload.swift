@@ -40,6 +40,48 @@ struct NotificationPayload {
     let body: String
     let category: Category
     let userInfo: [String: Any]
+    /// File attached to the message, if the server's URL policy lets a button open it.
+    var attachmentURL: URL? = nil
+
+    /// A button of the notification.
+    struct Button: Equatable {
+        let identifier: String
+        let title: String
+    }
+
+    /// Identifier of the button that opens the attached file.
+    static let openAttachmentIdentifier = "open-attachment"
+
+    /// `userInfo` key of the attached file's URL.
+    static let attachmentURLKey = "attachmentUrl"
+
+    /// The action buttons, then one that opens the attached file if there is room for it.
+    var buttons: [Button] {
+        var buttons: [Button]
+        switch category {
+        case .none:
+            buttons = []
+        case .config(_, let actions):
+            buttons = actions.prefix(Self.maxActions).map {
+                Button(identifier: Self.configActionIdentifier(forTitle: $0.title), title: $0.title)
+            }
+        case .message(_, let actions):
+            buttons = actions.prefix(Self.maxActions).enumerated().map {
+                Button(identifier: Self.messageActionIdentifier(at: $0.offset), title: $0.element.label)
+            }
+        }
+        if attachmentURL != nil, buttons.count < Self.maxActions {
+            buttons.append(Button(identifier: Self.openAttachmentIdentifier, title: "Open Attachment"))
+        }
+        return buttons
+    }
+
+    /// Category that holds `buttons`, or nil without buttons. Messages of a topic share the
+    /// category of its config actions, so those with an attachment need another one.
+    var categoryIdentifier: String? {
+        guard attachmentURL != nil else { return category.identifier }
+        return (category.identifier ?? "no-actions") + "-attachment"
+    }
 
     /// Builds the payload for a message on a configured topic.
     /// - Parameter serverConfig: the server the topic belongs to, used as the default click target.
@@ -69,7 +111,22 @@ struct NotificationPayload {
             category = .none
         }
 
-        return NotificationPayload(title: title, body: body, category: category, userInfo: userInfo)
+        let attachmentURL = openableAttachmentURL(message: message, serverConfig: serverConfig)
+        if let attachmentURL {
+            userInfo[attachmentURLKey] = attachmentURL.absoluteString
+        }
+
+        return NotificationPayload(title: title, body: body, category: category, userInfo: userInfo, attachmentURL: attachmentURL)
+    }
+
+    /// The URL of the attached file, unless it has expired or a click couldn't open it.
+    private static func openableAttachmentURL(message: NtfyMessage, serverConfig: ServerConfig?) -> URL? {
+        guard let attachment = message.attachment, !attachment.isExpired(at: Date()),
+            let url = URL(string: attachment.url), URLOpenPolicy.evaluate(url, serverConfig: serverConfig) == .allowed
+        else {
+            return nil
+        }
+        return url
     }
 
     /// Builds the payload for a message on a topic with no config: no click target, no actions.
@@ -193,6 +250,11 @@ enum NotificationResponseAction {
     /// - Parameter topicConfig: config of the notification's topic, for config-defined actions.
     static func forAction(identifier: String, userInfo: [AnyHashable: Any], topicConfig: TopicConfig?) -> NotificationResponseAction {
         let messageBody = userInfo["messageBody"] as? String ?? ""
+
+        if identifier == NotificationPayload.openAttachmentIdentifier {
+            let url = (userInfo[NotificationPayload.attachmentURLKey] as? String).flatMap { URL(string: $0) }
+            return url.map { .openURL($0) } ?? .none
+        }
 
         // Actions sent with the ntfy message
         if identifier.hasPrefix("ntfy-action-") {
